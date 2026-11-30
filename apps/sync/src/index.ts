@@ -9,6 +9,7 @@ import { FlowV3JobSource } from "./infrastructure/flow/v3/FlowV3JobSource";
 import { describeError, log } from "./logger";
 
 async function main(): Promise<void> {
+  log("info", "Sync started");
   const startedAt = Date.now();
   const config = loadConfig();
   const pool = await createPool(config.oracle);
@@ -33,6 +34,7 @@ async function main(): Promise<void> {
         flow,
         dwm: new OracleDwmLookup(pool, config.tables.dwm),
         store: new OracleFlowJobStore(pool, config.tables.flowJob),
+        log: (msg, extra) => log("info", msg, extra),
       },
       config.sync,
     );
