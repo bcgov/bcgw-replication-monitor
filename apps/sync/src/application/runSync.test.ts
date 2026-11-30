@@ -455,4 +455,34 @@ describe("runSync", () => {
 
     expect(summary.reResolved).toBe(0);
   });
+
+  it("ignores DWM rows outside the jobs' time window", async () => {
+    // Job started 2026-11-20 10:00, so the window starts at 09:00.
+    // This DWM row has the same job ID but is weeks older, so it's outside the window.
+    const d = deps(
+      [job(5)],
+      [dwm(5, { startTime: new Date("2026-10-01T10:00:00-08:00") })],
+    );
+
+    await runSync(d, config);
+
+    expect(d.store.rows.get(5)).toMatchObject({
+      dwmMatched: false,
+      destResolvedBy: "dwm_history", // still usable as FMW history
+    });
+  });
+
+  it("does not re-resolve rows that already have their own DWM row", async () => {
+    const stored = record(70, { dwmMatched: true, destInstance: "UNKNOWN" });
+    const history = dwm(1, { destInstance: "history-host" });
+
+    const d = deps([], [history], [stored]);
+    const summary = await runSync(d, config);
+
+    expect(summary.reResolved).toBe(0);
+    expect(d.store.rows.get(70)).toMatchObject({
+      dwmMatched: true,
+      destInstance: "UNKNOWN",
+    });
+  });
 });

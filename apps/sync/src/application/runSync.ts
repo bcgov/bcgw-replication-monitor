@@ -83,6 +83,23 @@ function createSummary(): SyncSummary {
   };
 }
 
+/** DWM START_TIME is a little after Flow's start, so look back a bit further. */
+const DWM_WINDOW_MARGIN_MS = 60 * 60_000; // 1 hour
+/** Used only if none of the jobs has a timestamp (should be rare). */
+const DWM_FALLBACK_WINDOW_MS = 60 * 86_400_000; // 60 days
+
+/** Start of the DWM window to read: the earliest job time minus a margin. */
+function dwmWindowStart(times: (Date | null)[], now: Date): Date {
+  const earliest = times.reduce<number | null>((min, t) => {
+    if (t === null) return min;
+    return min === null ? t.getTime() : Math.min(min, t.getTime());
+  }, null);
+
+  return earliest === null
+    ? new Date(now.getTime() - DWM_FALLBACK_WINDOW_MS)
+    : new Date(earliest - DWM_WINDOW_MARGIN_MS);
+}
+
 function isSettled(job: FlowJob, settleCutoff: number): boolean {
   const referenceTime = job.timeFinished ?? job.timeStarted;
 
@@ -215,12 +232,26 @@ async function loadNewJobContext(
 ): Promise<NewJobContext> {
   const log = deps.log ?? noLog;
 
-  // 1. Each run's own DWM row
+  // 1. Each run's own DWM row, reading only the window these jobs cover
+  const now = (deps.now ?? (() => new Date()))();
+  const since = dwmWindowStart(
+    jobs.map((job) => job.timeStarted ?? job.timeFinished),
+    now,
+  );
+
   const ownDwmById = await timed(
     log,
     "Loaded own DWM rows",
-    () => deps.dwm.findByFlowJobIds(jobs.map((job) => job.id)),
-    (found) => ({ requested: jobs.length, found: found.size }),
+    () =>
+      deps.dwm.findByFlowJobIds(
+        jobs.map((job) => job.id),
+        since,
+      ),
+    (found) => ({
+      requested: jobs.length,
+      found: found.size,
+      since: since.toISOString(),
+    }),
   );
 
   // 2. Latest usable DWM row per non-KIRK FMW
@@ -451,24 +482,51 @@ async function reResolveStoredJobs(
 ): Promise<number> {
   const log = deps.log ?? noLog;
 
-  const unresolved = await deps.store.findUnresolved(
-    config.unresolvedRecentHours,
-    config.unmappedRetryDays,
-  );
+  const now = (deps.now ?? (() => new Date()))();
+
+  // A row already matched to its own DWM row has its best source; re-checking can't improve it.
+  const unresolved = (
+    await deps.store.findUnresolved(
+      config.unresolvedRecentHours,
+      config.unmappedRetryDays,
+    )
+  ).filter((record) => !record.dwmMatched);
   log("Found rows to re-check", { count: unresolved.length });
 
   if (unresolved.length === 0) {
     return 0;
   }
 
-  // 1. Has the run's own DWM row appeared since?
-  const exactDwmById = await timed(
-    log,
-    "Re-check: own DWM rows",
-    () =>
-      deps.dwm.findByFlowJobIds(unresolved.map((record) => record.flowJobId)),
-    (found) => ({ requested: unresolved.length, found: found.size }),
+  // A run's own DWM row appears within minutes, so only recent rows are worth looking up.
+  // Older unmapped rows only get the history lookups below.
+  const recentCutoff = now.getTime() - config.unresolvedRecentHours * 3_600_000;
+  const recent = unresolved.filter(
+    (record) =>
+      (record.timeStarted?.getTime() ?? now.getTime()) >= recentCutoff,
   );
+  const since = dwmWindowStart(
+    recent.map((record) => record.timeStarted),
+    now,
+  );
+
+  // 1. Has the run's own DWM row appeared since?
+  const exactDwmById =
+    recent.length === 0
+      ? new Map<number, DwmRow>()
+      : await timed(
+          log,
+          "Re-check: own DWM rows",
+          () =>
+            deps.dwm.findByFlowJobIds(
+              recent.map((record) => record.flowJobId),
+              since,
+            ),
+          (found) => ({
+            requested: recent.length,
+            found: found.size,
+            since: since.toISOString(),
+          }),
+        );
 
   // 2. Latest usable DWM row per non-KIRK FMW
   const nonKirkWorkspaces = [

@@ -22,67 +22,44 @@ export class OracleDwmLookup implements DwmLookup {
     private readonly table: string,
   ) {}
 
-  async findByFlowJobIds(flowJobIds: number[]): Promise<Map<number, DwmRow>> {
+  async findByFlowJobIds(
+    flowJobIds: number[],
+    since: Date,
+  ): Promise<Map<number, DwmRow>> {
     const result = new Map<number, DwmRow>();
-
     if (flowJobIds.length === 0) return result;
 
+    const wanted = new Set(flowJobIds);
     const connection = await this.pool.getConnection();
 
     try {
-      for (let start = 0; start < flowJobIds.length; start += MAX_IN_VALUES) {
-        const ids = flowJobIds.slice(start, start + MAX_IN_VALUES);
+      // One scan of the time window, instead of one regex scan per batch of IDs.
+      // Matching against the wanted IDs happens here in the code
+      const query = await connection.execute<DwmDbRow>(
+        `
+        SELECT
+          TO_NUMBER(REGEXP_SUBSTR(LOG_FILENAME, 'job_([0-9]+)\\.log', 1, 1, NULL, 1)) AS FLOW_JOB_ID,
+          MAPPING_FILE_ID,
+          START_TIME,
+          DEST_INSTANCE,
+          DEST_SCHEMA,
+          DEST_TABLE,
+          DATASOURCE,
+          FEATURES_READ_COUNT,
+          FEATURES_WRITTEN_COUNT
+        FROM ${this.table}
+        WHERE START_TIME >= :since
+          AND REGEXP_LIKE(LOG_FILENAME, 'job_[0-9]+\\.log')
+        ORDER BY START_TIME
+        `,
+        { since },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT },
+      );
 
-        const bindNames = ids.map((_, i) => `:id${i}`);
-        const binds: Record<string, number> = {};
-
-        ids.forEach((id, i) => {
-          binds[`id${i}`] = id;
-        });
-
-        const sql = `
-          SELECT
-            TO_NUMBER(
-              REGEXP_SUBSTR(
-                LOG_FILENAME,
-                'job_([0-9]+)\\.log',
-                1,
-                1,
-                NULL,
-                1
-              )
-            ) AS FLOW_JOB_ID,
-            MAPPING_FILE_ID,
-            START_TIME,
-            DEST_INSTANCE,
-            DEST_SCHEMA,
-            DEST_TABLE,
-            DATASOURCE,
-            FEATURES_READ_COUNT,
-            FEATURES_WRITTEN_COUNT
-          FROM ${this.table}
-          WHERE START_TIME >= SYSDATE - 60
-AND TO_NUMBER(
-      REGEXP_SUBSTR(
-        LOG_FILENAME,
-        'job_([0-9]+)\\.log',
-        1,
-        1,
-        NULL,
-        1
-      )
-    ) IN (${bindNames.join(", ")})
-        `;
-
-        const query = await connection.execute<DwmDbRow>(sql, binds, {
-          outFormat: oracledb.OUT_FORMAT_OBJECT,
-        });
-
-        for (const row of query.rows ?? []) {
-          if (row.FLOW_JOB_ID === null) continue;
-
-          result.set(row.FLOW_JOB_ID, this.mapRow(row));
-        }
+      for (const row of query.rows ?? []) {
+        if (row.FLOW_JOB_ID === null || !wanted.has(row.FLOW_JOB_ID)) continue;
+        // Ordered by START_TIME, so if a job ID appears twice the latest row wins.
+        result.set(row.FLOW_JOB_ID, this.mapRow(row));
       }
 
       return result;
