@@ -44,6 +44,11 @@ describe("classify", () => {
       category: "BCGW",
       envKey: "PRD",
     });
+    expect(run("DBCPRD")).toMatchObject({
+      kind: "keep",
+      category: "BCGW",
+      unknownEnvKey: false,
+    });
   });
 
   it("skips DLV and TST", () => {

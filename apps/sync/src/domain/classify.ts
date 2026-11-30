@@ -42,9 +42,12 @@ export function classify(
 
   switch (env) {
     case "PRD":
+    case "DBCPRD":
       return keep("BCGW");
     case "DLV":
     case "TST":
+    case "DBCDLV":
+    case "DBCTST":
       return { kind: "skip", reason: "dev_or_test" };
     case "OTHR":
     case "OTHER":

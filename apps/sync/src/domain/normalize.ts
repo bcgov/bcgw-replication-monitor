@@ -25,7 +25,7 @@ export function toStatus(statusRaw: string, written: number | null): FmeStatus {
 
 /** Environment from the env key: PRD: PROD, TST: TEST, anything else null. */
 export function toDbInstance(envKey: string | null): DbInstance | null {
-  if (envKey === "PRD") return "PROD";
+  if (envKey === "PRD" || envKey === "DBCPRD") return "PROD";
   if (envKey === "TST") return "TEST";
   return null;
 }
