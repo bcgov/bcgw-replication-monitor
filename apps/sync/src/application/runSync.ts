@@ -29,10 +29,15 @@ import { DwmLookup } from "../ports/DwmLookup";
 import { FlowJobSource } from "../ports/FlowJobSource";
 import { FlowJobStore } from "../ports/FlowJobStore";
 
+/** Progress logging */
+export type SyncLog = (msg: string, extra?: Record<string, unknown>) => void;
+
 export interface SyncDependencies {
   flow: FlowJobSource;
   dwm: DwmLookup;
   store: FlowJobStore;
+  //Progress logging for each phase. Defaults to no logging. */
+  log?: SyncLog;
 
   /** Injectable clock so settle-time behavior is deterministic in tests. */
   now?: () => Date;
@@ -103,6 +108,21 @@ async function paramsForJob(
   return effectiveParams(job.requestParams, defaults);
 }
 
+const noLog: SyncLog = () => {};
+
+/** Runs `fn`, then logs `msg` with its duration and any details from `details`. */
+async function timed<T>(
+  log: SyncLog,
+  msg: string,
+  fn: () => Promise<T>,
+  details: (result: T) => Record<string, unknown> = () => ({}),
+): Promise<T> {
+  const start = Date.now();
+  const result = await fn();
+  log(msg, { ...details(result), ms: Date.now() - start });
+  return result;
+}
+
 /**
  * Phase 1:
  * Discover all new settled jobs before processing any of them.
@@ -117,6 +137,10 @@ async function discoverNewJobs(
 ): Promise<FlowJob[]> {
   const now = deps.now ?? (() => new Date());
 
+  const log = deps.log ?? noLog;
+  const start = Date.now();
+  let pages = 0;
+
   const settleCutoff = now().getTime() - config.settleMinutes * 60_000;
 
   const discoveredJobs: FlowJob[] = [];
@@ -130,6 +154,7 @@ async function discoverNewJobs(
     }
 
     summary.fetched += page.items.length;
+    pages++;
 
     const settledJobs = page.items.filter((job) =>
       isSettled(job, settleCutoff),
@@ -143,6 +168,13 @@ async function discoverNewJobs(
       summary.alreadyStored += existingIds.size;
 
       const newJobs = settledJobs.filter((job) => !existingIds.has(job.id));
+
+      log("Discovery page", {
+        offset,
+        fetched: page.items.length,
+        alreadyStored: existingIds.size,
+        newJobs: newJobs.length,
+      });
 
       /**
        * Flow returns newest first.
@@ -164,6 +196,12 @@ async function discoverNewJobs(
     }
   }
 
+  log("Discovery done", {
+    pages,
+    newJobs: discoveredJobs.length,
+    ms: Date.now() - start,
+  });
+
   return discoveredJobs;
 }
 
@@ -175,8 +213,17 @@ async function loadNewJobContext(
   deps: SyncDependencies,
   jobs: FlowJob[],
 ): Promise<NewJobContext> {
-  const ownDwmById = await deps.dwm.findByFlowJobIds(jobs.map((job) => job.id));
+  const log = deps.log ?? noLog;
 
+  // 1. Each run's own DWM row
+  const ownDwmById = await timed(
+    log,
+    "Loaded own DWM rows",
+    () => deps.dwm.findByFlowJobIds(jobs.map((job) => job.id)),
+    (found) => ({ requested: jobs.length, found: found.size }),
+  );
+
+  // 2. Latest usable DWM row per non-KIRK FMW
   const nonKirkWorkspaces = [
     ...new Set(
       jobs
@@ -185,15 +232,23 @@ async function loadNewJobContext(
     ),
   ];
 
-  const workspaceHistory =
-    await deps.dwm.findLatestByWorkspace(nonKirkWorkspaces);
+  const workspaceHistory = await timed(
+    log,
+    "Loaded FMW DWM history",
+    () => deps.dwm.findLatestByWorkspace(nonKirkWorkspaces),
+    (found) => ({ requested: nonKirkWorkspaces.length, found: found.size }),
+  );
 
+  // 3. Effective params (request + FMW defaults when needed)
   const paramsByJobId = new Map<number, Record<string, string>>();
 
-  for (const job of jobs) {
-    paramsByJobId.set(job.id, await paramsForJob(deps.flow, job));
-  }
+  await timed(log, "Built effective params", async () => {
+    for (const job of jobs) {
+      paramsByJobId.set(job.id, await paramsForJob(deps.flow, job));
+    }
+  });
 
+  // 4. KIRK history from our own table
   const kirkJobIds = [
     ...new Set(
       jobs
@@ -203,15 +258,14 @@ async function loadNewJobContext(
     ),
   ];
 
-  const kirkHistory =
-    await deps.store.findLatestResolvedByKirkJobId(kirkJobIds);
+  const kirkHistory = await timed(
+    log,
+    "Loaded KIRK history",
+    () => deps.store.findLatestResolvedByKirkJobId(kirkJobIds),
+    (found) => ({ requested: kirkJobIds.length, found: found.size }),
+  );
 
-  return {
-    ownDwmById,
-    workspaceHistory,
-    paramsByJobId,
-    kirkHistory,
-  };
+  return { ownDwmById, workspaceHistory, paramsByJobId, kirkHistory };
 }
 
 /**
@@ -390,23 +444,33 @@ function hasChanged(stored: FlowJobRecord, update: ResolutionUpdate): boolean {
     (key) => update[key] !== stored[key],
   );
 }
+
 async function reResolveStoredJobs(
   deps: SyncDependencies,
   config: SyncConfig,
 ): Promise<number> {
+  const log = deps.log ?? noLog;
+
   const unresolved = await deps.store.findUnresolved(
     config.unresolvedRecentHours,
     config.unmappedRetryDays,
   );
+  log("Found rows to re-check", { count: unresolved.length });
 
   if (unresolved.length === 0) {
     return 0;
   }
 
-  const exactDwmById = await deps.dwm.findByFlowJobIds(
-    unresolved.map((record) => record.flowJobId),
+  // 1. Has the run's own DWM row appeared since?
+  const exactDwmById = await timed(
+    log,
+    "Re-check: own DWM rows",
+    () =>
+      deps.dwm.findByFlowJobIds(unresolved.map((record) => record.flowJobId)),
+    (found) => ({ requested: unresolved.length, found: found.size }),
   );
 
+  // 2. Latest usable DWM row per non-KIRK FMW
   const nonKirkWorkspaces = [
     ...new Set(
       unresolved
@@ -415,9 +479,14 @@ async function reResolveStoredJobs(
     ),
   ];
 
-  const workspaceHistory =
-    await deps.dwm.findLatestByWorkspace(nonKirkWorkspaces);
+  const workspaceHistory = await timed(
+    log,
+    "Re-check: FMW DWM history",
+    () => deps.dwm.findLatestByWorkspace(nonKirkWorkspaces),
+    (found) => ({ requested: nonKirkWorkspaces.length, found: found.size }),
+  );
 
+  // 3. KIRK history from our own table
   const kirkJobIds = [
     ...new Set(
       unresolved
@@ -429,9 +498,9 @@ async function reResolveStoredJobs(
   const kirkHistory =
     await deps.store.findLatestResolvedByKirkJobId(kirkJobIds);
 
+  // 4. Resolve each row again
   const updates: ResolutionUpdate[] = unresolved.map((record) => {
     const ownDwm = exactDwmById.get(record.flowJobId);
-
     const kirk = record.kirkJobId !== null;
 
     const fmwHistory = kirk
@@ -497,10 +566,17 @@ async function reResolveStoredJobs(
     };
   });
 
+  // 5. Save only rows that actually changed
   const changed = updates.filter((update, i) =>
     hasChanged(unresolved[i], update),
   );
-  return deps.store.updateResolution(changed);
+
+  return timed(
+    log,
+    "Re-check done",
+    () => deps.store.updateResolution(changed),
+    (updated) => ({ checked: unresolved.length, updated }),
+  );
 }
 
 export async function runSync(
@@ -511,12 +587,20 @@ export async function runSync(
 
   const discoveredJobs = await discoverNewJobs(deps, config, summary);
 
+  const log = deps.log ?? noLog;
+
   if (discoveredJobs.length > 0) {
     const context = await loadNewJobContext(deps, discoveredJobs);
 
     const records = buildNewRecords(discoveredJobs, context, summary);
+    log("Records built", { records: records.length, skipped: summary.skipped });
 
-    summary.inserted += await deps.store.insertMany(records);
+    summary.inserted += await timed(
+      log,
+      "Inserted new records",
+      () => deps.store.insertMany(records),
+      (inserted) => ({ inserted }),
+    );
   }
 
   summary.reResolved += await reResolveStoredJobs(deps, config);
