@@ -65,6 +65,7 @@ describe("toStatus", () => {
 describe("toDbInstance", () => {
   it("maps env keys to the view's values", () => {
     expect(toDbInstance("PRD")).toBe("PROD");
+    expect(toDbInstance("DBCPRD")).toBe("PROD");
     expect(toDbInstance("TST")).toBe("TEST");
     expect(toDbInstance(null)).toBeNull();
     expect(toDbInstance("OTHR")).toBeNull();
