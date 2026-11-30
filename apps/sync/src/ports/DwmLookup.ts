@@ -2,8 +2,14 @@ import { DwmRow } from "../domain/DwmRow";
 
 /** Read-only access to the DWM table (FME_STATUS_LOG). */
 export interface DwmLookup {
-  /** DWM rows for these Flow job IDs (matched via LOG_FILENAME). */
-  findByFlowJobIds(flowJobIds: number[]): Promise<Map<number, DwmRow>>;
+  /**
+   * DWM rows for these Flow job IDs (matched via LOG_FILENAME),
+   * only looking at rows with START_TIME >= since.
+   */
+  findByFlowJobIds(
+    flowJobIds: number[],
+    since: Date,
+  ): Promise<Map<number, DwmRow>>;
 
   /**
    * Latest DWM row (by START_TIME) for each FMW.

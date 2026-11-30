@@ -5,13 +5,16 @@ import { DwmLookup } from "../ports/DwmLookup";
 export class FakeDwmLookup implements DwmLookup {
   constructor(private readonly rows: DwmRow[] = []) {}
 
-  async findByFlowJobIds(flowJobIds: number[]): Promise<Map<number, DwmRow>> {
+  async findByFlowJobIds(
+    flowJobIds: number[],
+    since: Date,
+  ): Promise<Map<number, DwmRow>> {
     const wanted = new Set(flowJobIds);
     const result = new Map<number, DwmRow>();
     for (const row of this.rows) {
-      if (row.flowJobId !== null && wanted.has(row.flowJobId)) {
-        result.set(row.flowJobId, row);
-      }
+      if (row.flowJobId === null || !wanted.has(row.flowJobId)) continue;
+      if (row.startTime !== null && row.startTime < since) continue;
+      result.set(row.flowJobId, row);
     }
     return result;
   }
