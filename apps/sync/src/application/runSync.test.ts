@@ -485,4 +485,24 @@ describe("runSync", () => {
       destInstance: "UNKNOWN",
     });
   });
+
+  it("keeps a manually seeded destination during re-check", async () => {
+    const seeded = record(80, {
+      kirkJobId: "484",
+      destResolvedBy: "manual",
+      destSchema: "REG_LAND_AND_NATURAL_RESOURCE",
+      destTable: "WLD_MAMU_NEST_HAB_BC_COAST_SP",
+      destInstance: "UNKNOWN", // picked up by findUnresolved
+      dwmMatched: false,
+    });
+
+    const d = deps([], [], [seeded]);
+    await runSync(d, config);
+
+    expect(d.store.rows.get(80)).toMatchObject({
+      destResolvedBy: "manual",
+      destSchema: "REG_LAND_AND_NATURAL_RESOURCE",
+      destTable: "WLD_MAMU_NEST_HAB_BC_COAST_SP",
+    });
+  });
 });

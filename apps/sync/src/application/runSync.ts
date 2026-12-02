@@ -593,14 +593,20 @@ async function reResolveStoredJobs(
     const written = ownDwm?.featuresWritten ?? record.recordsWritten;
 
     /**
-     * If no stronger DWM source appears, preserve the original
-     * resolution tag rather than relabeling an existing destination
-     * as flow_params just because we passed it back to the resolver.
+     * Which tag to store after re-checking:
+     * - dwm_exact: the run's own DWM row has appeared. It's the best source, so it always wins.
+     * - manual: seeded by hand (e.g. from KIRK). Only its own DWM row should replace it.
+     * - flow_params: we passed the stored destination back to the resolver as a fallback,
+     *   so keep the row's original tag instead of relabeling it flow_params.
+     * Otherwise, use the resolver's new tag (e.g. dwm_history from newer history).
      */
     const destResolvedBy =
-      destination.destResolvedBy === "flow_params"
-        ? record.destResolvedBy
-        : destination.destResolvedBy;
+      destination.destResolvedBy === "dwm_exact"
+        ? "dwm_exact"
+        : record.destResolvedBy === "manual" ||
+            destination.destResolvedBy === "flow_params"
+          ? record.destResolvedBy
+          : destination.destResolvedBy;
 
     return {
       flowJobId: record.flowJobId,
