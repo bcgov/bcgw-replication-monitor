@@ -1,0 +1,47 @@
+name: Promote Sync
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to deploy to"
+        required: true
+        type: choice
+        options:
+          - test
+          - prod
+      image_tag_sha:
+        description: "Commit SHA to deploy"
+        required: true
+
+jobs:
+  promote:
+    runs-on: ubuntu-22.04
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - name: Install oc CLI
+        run: |
+          curl -L https://mirror.openshift.com/pub/openshift-v4/clients/oc/latest/linux/oc.tar.gz | tar -xz
+          sudo mv oc /usr/local/bin/oc
+
+      - name: Login to OpenShift
+        run: |
+          oc login ${{ secrets.OPENSHIFT_SERVER_URL }} \
+            --token=${{ secrets.OPENSHIFT_DEPLOY_TOKEN }} \
+            --insecure-skip-tls-verify=true
+
+      - name: Set image in target namespace
+        run: |
+          oc set image cronjob/repl-monitor-sync \
+            sync=image-registry.openshift-image-registry.svc:5000/${{ secrets.OPENSHIFT_TOOLS_NAMESPACE }}/repl-monitor-sync:${{ inputs.image_tag_sha }} \
+            -n ${{ secrets.NAMESPACE }}
+
+      - name: Verify CronJob image
+        run: |
+          oc get cronjob repl-monitor-sync \
+            -n ${{ secrets.NAMESPACE }} \
+            -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[0].image}'
+          echo
