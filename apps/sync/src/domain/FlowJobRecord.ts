@@ -5,7 +5,7 @@ export type JobCategory = "BCGW" | "NON_BCGW" | "SKIPPED";
 export type SkipReason = "utility_repo" | "dev_or_test" | "no_env_key";
 export type FmeStatus = "SUCCESS" | "UNCHANGED" | "ERROR";
 export type ResolvedBy =
-  "dwm_exact" | "dwm_history" | "flow_params" | "unmapped";
+  "dwm_exact" | "dwm_history" | "flow_params" | "manual" | "unmapped";
 export type DbInstance = "PROD" | "TEST";
 
 /** One row of FME_FLOW_JOB. */
