@@ -33,4 +33,43 @@ export class FakeDwmLookup implements DwmLookup {
     }
     return result;
   }
+
+  async findLatestDatasourceByDestination(
+    destinations: { schema: string; table: string }[],
+    since: Date,
+  ): Promise<Map<string, string>> {
+    const wanted = new Set(
+      destinations.map((d) => `${d.schema}.${d.table}`.toUpperCase()),
+    );
+
+    const latest = new Map<string, DwmRow>();
+
+    for (const row of this.rows) {
+      if (!row.startTime || row.startTime < since) continue;
+      const schema = row.destSchema?.trim();
+      const table = row.destTable?.trim();
+      if (!schema || !table) continue;
+
+      const key = `${schema}.${table}`.toUpperCase();
+      if (!wanted.has(key)) continue;
+
+      const previous = latest.get(key);
+      if (
+        !previous ||
+        (row.startTime?.getTime() ?? 0) > (previous.startTime?.getTime() ?? 0)
+      ) {
+        latest.set(key, row);
+      }
+    }
+
+    const result = new Map<string, string>();
+
+    for (const [key, row] of latest) {
+      if (row.datasource?.trim()) {
+        result.set(key, row.datasource.trim());
+      }
+    }
+
+    return result;
+  }
 }

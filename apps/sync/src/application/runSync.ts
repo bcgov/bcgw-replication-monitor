@@ -109,6 +109,48 @@ function isSettled(job: FlowJob, settleCutoff: number): boolean {
   return referenceTime.getTime() <= settleCutoff;
 }
 
+async function enrichDatasources(
+  deps: SyncDependencies,
+  records: FlowJobRecord[],
+): Promise<void> {
+  const missing = records.filter(
+    (r) =>
+      r.category === "BCGW" &&
+      !r.datasource?.trim() &&
+      r.destSchema !== "UNMAPPED" &&
+      r.destTable,
+  );
+
+  if (missing.length === 0) return;
+
+  const destinations = [
+    ...new Map(
+      missing.map((r) => [
+        `${r.destSchema}.${r.destTable}`.toUpperCase(),
+        { schema: r.destSchema, table: r.destTable! },
+      ]),
+    ).values(),
+  ];
+
+  const now = (deps.now ?? (() => new Date()))();
+  const since = new Date(now.getTime() - 60 * 86_400_000);
+
+  const datasources = await timed(
+    deps.log ?? noLog,
+    "Loaded destination datasources",
+    () => deps.dwm.findLatestDatasourceByDestination(destinations, since),
+    (found) => ({
+      requested: destinations.length,
+      found: found.size,
+    }),
+  );
+
+  for (const record of missing) {
+    const key = `${record.destSchema}.${record.destTable}`.toUpperCase();
+    record.datasource = datasources.get(key) ?? null;
+  }
+}
+
 async function paramsForJob(
   flow: FlowJobSource,
   job: FlowJob,
@@ -657,6 +699,7 @@ export async function runSync(
     const context = await loadNewJobContext(deps, discoveredJobs);
 
     const records = buildNewRecords(discoveredJobs, context, summary);
+    await enrichDatasources(deps, records);
     log("Records built", { records: records.length, skipped: summary.skipped });
 
     summary.inserted += await timed(

@@ -146,4 +146,61 @@ export class OracleDwmLookup implements DwmLookup {
       featuresWritten: row.FEATURES_WRITTEN_COUNT,
     };
   }
+
+  async findLatestDatasourceByDestination(
+    destinations: { schema: string; table: string }[],
+    since: Date,
+  ): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (destinations.length === 0) return result;
+
+    const wanted = new Set(
+      destinations.map((d) => `${d.schema}.${d.table}`.toUpperCase()),
+    );
+
+    const connection = await this.pool.getConnection();
+
+    try {
+      const query = await connection.execute<{
+        DEST_SCHEMA: string | null;
+        DEST_TABLE: string | null;
+        DATASOURCE: string | null;
+        START_TIME: Date | null;
+      }>(
+        `
+      SELECT DEST_SCHEMA, DEST_TABLE, DATASOURCE, START_TIME
+      FROM ${this.table}
+      WHERE START_TIME >= :since
+        AND DEST_SCHEMA IS NOT NULL
+        AND DEST_TABLE IS NOT NULL
+      ORDER BY START_TIME DESC
+      `,
+        { since },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT },
+      );
+
+      const seen = new Set<string>();
+
+      for (const row of query.rows ?? []) {
+        const schema = row.DEST_SCHEMA?.trim();
+        const table = row.DEST_TABLE?.trim();
+        if (!schema || !table) continue;
+
+        const key = `${schema}.${table}`.toUpperCase();
+        if (!wanted.has(key) || seen.has(key)) continue;
+
+        seen.add(key);
+
+        if (row.DATASOURCE?.trim()) {
+          result.set(key, row.DATASOURCE.trim());
+        }
+
+        if (seen.size === wanted.size) break;
+      }
+
+      return result;
+    } finally {
+      await connection.close();
+    }
+  }
 }
