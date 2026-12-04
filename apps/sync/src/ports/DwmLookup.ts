@@ -17,4 +17,13 @@ export interface DwmLookup {
    * FMWs with no DWM rows are absent from the result.
    */
   findLatestByWorkspace(mappingFileIds: string[]): Promise<Map<string, DwmRow>>;
+
+  /**
+   * Find the latest non-null DWM datasource for each destination.
+   * Key format: DEST_SCHEMA.DEST_TABLE (uppercase).
+   */
+  findLatestDatasourceByDestination(
+    destinations: { schema: string; table: string }[],
+    since: Date,
+  ): Promise<Map<string, string>>;
 }

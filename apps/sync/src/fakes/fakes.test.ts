@@ -90,6 +90,61 @@ describe("FakeDwmLookup", () => {
     expect(latest.get("a")?.destTable).toBe("NEW");
     expect(latest.has("missing")).toBe(false);
   });
+
+  it("finds the latest datasource within the requested window", async () => {
+    const base = {
+      mappingFileId: "a",
+      destInstance: "prod-host",
+      destSchema: "S",
+      destTable: "T",
+      featuresRead: null,
+      featuresWritten: null,
+    };
+
+    const dwm = new FakeDwmLookup([
+      {
+        ...base,
+        flowJobId: 1,
+        startTime: new Date("2026-09-01"),
+        datasource: "TOO_OLD",
+      },
+      {
+        ...base,
+        flowJobId: 2,
+        startTime: new Date("2026-11-01"),
+        datasource: "OLDER_SOURCE",
+      },
+      {
+        ...base,
+        flowJobId: 3,
+        startTime: new Date("2026-11-20"),
+        datasource: "LATEST_SOURCE",
+      },
+      {
+        ...base,
+        flowJobId: 4,
+        startTime: new Date("2026-11-21"),
+        destTable: "EMPTY_SOURCE",
+        datasource: null,
+      },
+    ]);
+
+    const result = await dwm.findLatestDatasourceByDestination(
+      [
+        { schema: "S", table: "T" },
+        { schema: "S", table: "EMPTY_SOURCE" },
+        { schema: "S", table: "MISSING" },
+      ],
+      new Date("2026-10-01"),
+    );
+
+    expect(result.get("S.T")).toBe("LATEST_SOURCE");
+
+    // Don't search older rows when the latest datasource is missing.
+    expect(result.has("S.EMPTY_SOURCE")).toBe(false);
+
+    expect(result.has("S.MISSING")).toBe(false);
+  });
 });
 
 describe("FakeFlowJobStore", () => {

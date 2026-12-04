@@ -505,4 +505,33 @@ describe("runSync", () => {
       destTable: "WLD_MAMU_NEST_HAB_BC_COAST_SP",
     });
   });
+  it("enriches a new BCGW run with datasource from DWM destination history", async () => {
+    const newJob = job(100, {
+      workspace: "missing_source.fmw",
+      requestParams: {
+        DEST_DB_ENV_KEY: "PRD",
+        DEST_SCHEMA: "WHSE_TEST",
+        DEST_FEATURE_1: "EXAMPLE_TABLE",
+      },
+    });
+
+    const historicalDwm = dwm(99, {
+      mappingFileId: "different_workspace",
+      datasource: "HISTORICAL_SOURCE",
+      destSchema: "WHSE_TEST",
+      destTable: "EXAMPLE_TABLE",
+      startTime: new Date("2026-11-01T10:00:00-08:00"),
+    });
+
+    const d = deps([newJob], [historicalDwm]);
+
+    await runSync(d, config);
+
+    expect(d.store.rows.get(100)).toMatchObject({
+      destSchema: "WHSE_TEST",
+      destTable: "EXAMPLE_TABLE",
+      destResolvedBy: "flow_params",
+      datasource: "HISTORICAL_SOURCE",
+    });
+  });
 });
